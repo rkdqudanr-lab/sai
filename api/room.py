@@ -12,9 +12,21 @@ ALPH='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 class ApiError(Exception):
  def __init__(self,message,status=400):self.message=message;self.status=status
 
+def normalize(r):
+ if 'order' not in r:
+  ids=[v['id'] for v in r['members'].values()]
+  first=r.get('answerer')
+  r['order']=([first]+[i for i in ids if i!=first] if first in ids else ids) if r.get('current') else []
+  r['turn_index']=0
+ r['answerer']=r['order'][r['turn_index']] if r['turn_index']<len(r['order']) else None
+ return r
+
+def pool_for(r):
+ return [q for q in QUESTIONS if q['id'] not in r['seen'] and (r['cat']=='전체' or q['cat']==r['cat']) and (not r['level'] or q['level']==r['level'])]
+
 def public(r,token):
- now=time.time(); cur=r['current']; mixing=bool(cur and now<r['reveal'])
- return {'code':r['code'],'host':token==r['host'],'me':r['members'][token]['id'],'members':[{'id':v['id'],'name':v['name'],'host':k==r['host'],'online':now-v['last']<45} for k,v in r['members'].items()], 'cat':r['cat'],'level':r['level'],'round':r['round'],'revision':r['revision'],'mixing':mixing,'remaining_ms':max(0,round((r['reveal']-now)*1000)) if mixing else 0,'question':None if mixing else cur,'answerer':None if mixing else r['answerer'],'answerer_name':None if mixing else next((v['name'] for v in r['members'].values() if v['id']==r['answerer']),None),'remaining':sum(q['id'] not in r['seen'] and (r['cat']=='전체' or q['cat']==r['cat']) and (not r['level'] or q['level']==r['level']) for q in QUESTIONS)}
+ normalize(r);now=time.time(); cur=r['current']; mixing=bool(cur and now<r['reveal']); by_id={v['id']:v for v in r['members'].values()}
+ return {'code':r['code'],'host':token==r['host'],'me':r['members'][token]['id'],'members':[{'id':v['id'],'name':v['name'],'host':k==r['host'],'online':now-v['last']<45} for k,v in r['members'].items()], 'cat':r['cat'],'level':r['level'],'round':r['round'],'turn_index':r['turn_index'],'order':[] if mixing else [{'id':i,'name':by_id[i]['name'],'online':now-by_id[i]['last']<45,'status':'done' if n<r['turn_index'] else 'current' if n==r['turn_index'] else 'waiting'} for n,i in enumerate(r['order']) if i in by_id],'completed':bool(cur and not r['answerer']),'revision':r['revision'],'mixing':mixing,'remaining_ms':max(0,round((r['reveal']-now)*1000)) if mixing else 0,'question':None if mixing else cur,'answerer':None if mixing else r['answerer'],'answerer_name':None if mixing else next((v['name'] for v in r['members'].values() if v['id']==r['answerer']),None),'remaining':sum(q['id'] not in r['seen'] and (r['cat']=='전체' or q['cat']==r['cat']) and (not r['level'] or q['level']==r['level']) for q in QUESTIONS)}
 
 def auth(data,ROOMS):
  r=ROOMS.get(str(data.get('code','')).upper()); token=data.get('token','')
@@ -37,7 +49,7 @@ def act(path,d,ROOMS):
    if len(ROOMS)>=500:raise ApiError('현재 방이 너무 많아요. 잠시 후 다시 시도해 주세요.',503)
    code=''.join(secrets.choice(ALPH) for _ in range(6))
    while code in ROOMS:code=''.join(secrets.choice(ALPH) for _ in range(6))
-   r={'code':code,'members':{},'host':None,'cat':'전체','level':0,'round':0,'revision':0,'current':None,'answerer':None,'reveal':0,'seen':set(),'served':set(),'updated':now};token=add(r,name);r['host']=token;ROOMS[code]=r
+   r={'code':code,'members':{},'host':None,'cat':'전체','level':0,'round':0,'revision':0,'current':None,'answerer':None,'reveal':0,'seen':set(),'served':set(),'order':[],'turn_index':0,'updated':now};token=add(r,name);r['host']=token;ROOMS[code]=r
   else:
    r=ROOMS.get(str(d.get('code','')).strip().upper())
    if not r:raise ApiError('초대 코드를 다시 확인해 주세요.',404)
@@ -46,26 +58,44 @@ def act(path,d,ROOMS):
  r,token=auth(d,ROOMS)
  if path=='state':return public(r,token)
  if path=='leave':
-  del r['members'][token]
-  if not r['members']:del ROOMS[r['code']]
-  elif token==r['host']:r['host']=next(iter(r['members']))
+  if token==r['host']:
+   del ROOMS[r['code']]
+   return {'ok':True,'closed':True}
+  mid=r['members'][token]['id'];del r['members'][token]
+  if mid in r['order']:
+   pos=r['order'].index(mid);r['order'].pop(pos)
+   if pos<r['turn_index']:r['turn_index']-=1
+  normalize(r)
   return {'ok':True}
- if token!=r['host']:raise ApiError('방장만 조작할 수 있어요.',403)
  if r['reveal']>now:raise ApiError('카드를 섞고 있어요. 잠시 후 다시 시도해 주세요.',409)
+ host=token==r['host'];mine=r['members'][token]['id']==r['answerer'];last=mine and r['turn_index']==len(r['order'])-1
+ if path in ('settings','reset') and not host:raise ApiError('방장만 설정을 변경할 수 있어요.',403)
+ if path in ('draw','advance','reroll','recover'):
+  if d.get('revision')!=r['revision'] or d.get('turn_index')!=r['turn_index'] or d.get('answerer')!=r['answerer']:
+   raise ApiError('이미 차례가 바뀌었어요. 다시 확인해 주세요.',409)
  if path=='settings':
   cat=d.get('cat');level=d.get('level')
   if cat not in CATS or type(level)!=int or level not in range(5):raise ApiError('잘못된 필터입니다.')
   r['cat']=cat;r['level']=level
- elif path in ('draw','reroll'):
-  pool=[q for q in QUESTIONS if q['id'] not in r['seen'] and (r['cat']=='전체' or q['cat']==r['cat']) and (not r['level'] or r['level']==q['level'])]
-  if not pool:raise ApiError('이 조건의 질문을 모두 뽑았어요. 필터를 바꾸거나 질문 기록을 초기화해 주세요.')
-  active={v['id'] for v in r['members'].values() if now-v['last']<45}
-  if path=='draw' or r['answerer'] not in active:
-   available=active-r['served']
-   if not available:
-    r['served'].clear();available=active-{r['answerer']} or active
-   r['answerer']=random.choice(sorted(available));r['served'].add(r['answerer']);r['round']+=1
+ elif path=='draw':
+  if not (last or (host and (not r['current'] or not r['answerer']))):raise ApiError('모든 참가자가 답변을 마쳐야 다음 질문을 뽑을 수 있어요.',403)
+  pool=pool_for(r)
+  if not pool:raise ApiError('남은 질문이 없어요. 방장에게 필터 변경을 요청해 주세요.')
+  r['order']=[v['id'] for v in r['members'].values()];random.shuffle(r['order']);r['turn_index']=0;normalize(r)
+  r['round']+=1;r['current']=random.choice(pool);r['seen'].add(r['current']['id']);r['revision']+=1;r['reveal']=now+2
+ elif path=='advance':
+  if not mine:raise ApiError('현재 답변자만 차례를 넘길 수 있어요.',403)
+  if last and pool_for(r):raise ApiError('마지막 답변자는 다음 질문을 뽑아 주세요.',409)
+  r['turn_index']+=1;normalize(r)
+ elif path=='reroll':
+  if not (mine and r['turn_index']==0 and not last):raise ApiError('첫 번째 답변자만 다시 뽑을 수 있어요.',403)
+  pool=pool_for(r)
+  if not pool:raise ApiError('남은 질문이 없어요.')
   r['current']=random.choice(pool);r['seen'].add(r['current']['id']);r['revision']+=1;r['reveal']=now+2
+ elif path=='recover':
+  current=next((v for v in r['members'].values() if v['id']==r['answerer']),None)
+  if not host or not current or now-current['last']<45:raise ApiError('연결이 끊긴 답변자만 방장이 넘길 수 있어요.',403)
+  r['order'].pop(r['turn_index']);normalize(r)
  elif path=='reset':r['seen'].clear()
  else:raise ApiError('지원하지 않는 요청입니다.',404)
  return public(r,token)
@@ -74,7 +104,8 @@ def act(path,d,ROOMS):
 # All persistent state lives in Supabase. Version-based compare-and-swap prevents
 # two independent Vercel invocations from overwriting each other's updates.
 def rest(method, filters=None, payload=None):
-    url=os.environ.get('SUPABASE_URL','').rstrip('/')
+    url=os.environ.get('SUPABASE_URL','').strip().rstrip('/')
+    if url.endswith('/rest/v1'): url=url[:-8]
     key=os.environ.get('SUPABASE_SECRET_KEY','')
     if not url or not key: raise ApiError('서버 환경변수가 설정되지 않았어요.',503)
     endpoint=url+'/rest/v1/sai_rooms'
@@ -93,7 +124,7 @@ def rest(method, filters=None, payload=None):
 def encode_room(r):
     return {**r,'seen':sorted(r['seen']),'served':sorted(r['served'])}
 def decode_room(r):
-    return {**r,'seen':set(r['seen']),'served':set(r['served'])}
+    return normalize({**r,'seen':set(r['seen']),'served':set(r.get('served',[]))})
 def lookup(code):
     _,rows=rest('GET',{'code':'eq.'+code,'select':'code,version,state','limit':'1'})
     return rows[0] if rows else None
@@ -110,7 +141,7 @@ def execute(action,d):
     d={**d,'code':code}
     for attempt in range(8):
         row=lookup(code)
-        if not row:raise ApiError('방이 없거나 만료되었어요. 다시 입장해 주세요.',404)
+        if not row:raise ApiError('방장이 방을 종료했거나 방이 만료되었어요.',404)
         r=decode_room(row['state']); now=time.time()
         if now-r['updated']>86400:raise ApiError('방이 만료되었어요. 새 방을 만들어 주세요.',404)
         token=d.get('token')
@@ -139,7 +170,7 @@ class handler(BaseHTTPRequestHandler):
             d=json.loads(self.rfile.read(n))
             if not isinstance(d,dict):raise ApiError('잘못된 요청입니다.')
             action=d.pop('action',None)
-            if action not in ('create','join','state','leave','settings','draw','reroll','reset'):raise ApiError('지원하지 않는 요청입니다.',404)
+            if action not in ('create','join','state','leave','settings','draw','reroll','reset','advance','recover'):raise ApiError('지원하지 않는 요청입니다.',404)
             self.send_data(execute(action,d))
         except ApiError as e:self.send_data({'error':e.message},e.status)
         except (ValueError,TypeError,KeyError):self.send_data({'error':'잘못된 요청입니다.'},400)
