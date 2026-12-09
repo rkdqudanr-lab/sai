@@ -1,0 +1,10 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "buildCommand": "",
+  "functions": {
+    "api/room.py": {
+      "maxDuration": 30
+    }
+  }
+}
