@@ -26,7 +26,12 @@ def pool_for(r):
 
 def public(r,token):
  normalize(r);now=time.time(); cur=r['current']; mixing=bool(cur and now<r['reveal']); by_id={v['id']:v for v in r['members'].values()}
- return {'code':r['code'],'host':token==r['host'],'me':r['members'][token]['id'],'members':[{'id':v['id'],'name':v['name'],'host':k==r['host'],'online':now-v['last']<45} for k,v in r['members'].items()], 'cat':r['cat'],'level':r['level'],'round':r['round'],'turn_index':r['turn_index'],'order':[] if mixing else [{'id':i,'name':by_id[i]['name'],'online':now-by_id[i]['last']<45,'status':'done' if n<r['turn_index'] else 'current' if n==r['turn_index'] else 'waiting'} for n,i in enumerate(r['order']) if i in by_id],'completed':bool(cur and not r['answerer']),'revision':r['revision'],'mixing':mixing,'remaining_ms':max(0,round((r['reveal']-now)*1000)) if mixing else 0,'question':None if mixing else cur,'answerer':None if mixing else r['answerer'],'answerer_name':None if mixing else next((v['name'] for v in r['members'].values() if v['id']==r['answerer']),None),'remaining':sum(q['id'] not in r['seen'] and (r['cat']=='전체' or q['cat']==r['cat']) and (not r['level'] or q['level']==r['level']) for q in QUESTIONS)}
+ host=token==r['host'];mine=bool(cur and r['answerer'] and r['members'][token]['id']==r['answerer']);last=mine and r['turn_index']==len(r['order'])-1
+ remaining=len(pool_for(r))
+ can_draw=not mixing and remaining>0 and (last or (host and (not cur or not r['answerer'])))
+ can_advance=not mixing and mine and (not last or remaining==0)
+ can_reroll=not mixing and mine and not last and r['turn_index']==0 and remaining>0
+ return {'code':r['code'],'host':token==r['host'],'me':r['members'][token]['id'],'members':[{'id':v['id'],'name':v['name'],'host':k==r['host'],'online':now-v['last']<45} for k,v in r['members'].items()], 'cat':r['cat'],'level':r['level'],'round':r['round'],'turn_index':r['turn_index'],'order':[] if mixing else [{'id':i,'name':by_id[i]['name'],'online':now-by_id[i]['last']<45,'status':'done' if n<r['turn_index'] else 'current' if n==r['turn_index'] else 'waiting'} for n,i in enumerate(r['order']) if i in by_id],'completed':bool(cur and not r['answerer']),'can_draw':can_draw,'can_advance':can_advance,'can_reroll':can_reroll,'revision':r['revision'],'mixing':mixing,'remaining_ms':max(0,round((r['reveal']-now)*1000)) if mixing else 0,'question':None if mixing else cur,'answerer':None if mixing else r['answerer'],'answerer_name':None if mixing else next((v['name'] for v in r['members'].values() if v['id']==r['answerer']),None),'remaining':remaining}
 
 def auth(data,ROOMS):
  r=ROOMS.get(str(data.get('code','')).upper()); token=data.get('token','')
